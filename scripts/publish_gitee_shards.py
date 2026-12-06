@@ -57,6 +57,20 @@ from urllib.parse import urlparse
 API_DEFAULT = "https://gitee.com/api/v5"
 PROBE_EVIDENCE_REF = "Linux Dev Gitee API probe, 2026-11-14"
 CHUNK = 1024 * 1024
+# P-16 (2026-12-06): the Gitee attachment quota is ~1 GB per repository and
+# the full candidate set (~3.5 GB) exceeds it - failing this BEFORE creating
+# the release beats uploading 150 shards into an HTTP-0 wall and rolling back.
+DEFAULT_QUOTA_BYTES = 1024 * 1024 * 1024
+
+
+def quota_blocker(total_bytes: int, quota_bytes: int) -> "str | None":
+    """Fail-closed message when the planned upload set exceeds the quota."""
+    if total_bytes <= quota_bytes:
+        return None
+    return ("planned upload %d bytes exceeds the Gitee attachment quota "
+            "(%d bytes): shrink the mirror set (scripts/build_gitee_firmware_mirror.py "
+            "derives the firmware-minimal set) or set GITEE_QUOTA_BYTES with an "
+            "explicit reason" % (total_bytes, quota_bytes))
 
 
 def die(msg, code=2):
@@ -66,7 +80,8 @@ def die(msg, code=2):
 
 def parse_args(argv):
     opts = {"manifest": None, "assets_dir": None, "tag": None, "yes": False,
-            "target_commitish": None, "no_rollback": False, "evidence": None}
+            "target_commitish": None, "no_rollback": False, "evidence": None,
+            "quota_bytes": 0}
     it = iter(argv)
     for a in it:
         if a == "--shards-manifest":
@@ -81,6 +96,8 @@ def parse_args(argv):
             opts["target_commitish"] = next(it, None)
         elif a == "--no-rollback":
             opts["no_rollback"] = True
+        elif a == "--quota-bytes":
+            opts["quota_bytes"] = int(next(it, "0") or 0)
         elif a == "--evidence":
             opts["evidence"] = next(it, None)
         else:
@@ -97,8 +114,10 @@ def usage():
         "  scripts/publish_gitee_shards.py --shards-manifest <json> \\\n"
         "    --assets-dir <dir> --tag <tag> [--yes]\n"
         "    [--target-commitish <ref>|GITEE_TARGET_COMMITISH]\n"
-        "    [--no-rollback] [--evidence <path.json>]\n"
+        "    [--no-rollback] [--evidence <path.json>] [--quota-bytes <n>]\n"
         "  dry-run (no --yes): closure check only, zero network writes.\n"
+        "  quota precheck: planned upload > quota (default 1 GiB,\n"
+        "  GITEE_QUOTA_BYTES override) fails closed before any write.\n"
         "  exit: 0 ok, 1 fail-closed, 2 usage\n")
     sys.exit(2)
 
@@ -148,7 +167,10 @@ class Api:
         self.base = base.rstrip("/")
         self.root = re.sub(r"/api/v5$", "", self.base)
         self.token = token
-        self.timeout = timeout
+        # P-16: the runner->Gitee attach path has timed out at the 600 s
+        # default on large shards (four documented failures); expose the knob.
+        raw = os.environ.get("GITEE_TIMEOUT_SECONDS", "")
+        self.timeout = timeout or (int(raw) if raw.isdigit() else 600)
         self.opener = urllib.request.build_opener(_NoRedirect())
 
     def request(self, method, url, headers=None, data=None, auth=True,
@@ -250,6 +272,15 @@ def main():
     sha_names = sorted(u[0] for u in upload)
     sha_body = "".join("%s  %s\n" % (u[3], u[0]) for u in sorted(upload, key=lambda x: x[0]))
     upload_names = sha_names + ["SHA256SUMS"]
+
+    # --- P-16: quota precheck, fail closed before any network write ----------
+    quota_raw = os.environ.get("GITEE_QUOTA_BYTES", "")
+    quota = opts["quota_bytes"] or (int(quota_raw) if quota_raw.isdigit() else DEFAULT_QUOTA_BYTES)
+    blocker = quota_blocker(sum(u[2] for u in upload), quota)
+    if blocker:
+        write_evidence(opts, owner, repo, tag, token, api_base, "FAIL", False,
+                       0, 0, 0, [], [blocker], {"attempted": False, "releaseDeleted": False})
+        die("quota precheck: %s" % blocker, 1)
 
     if not opts["yes"]:
         write_evidence(opts, owner, repo, tag, token, api_base, "PASS", False,
@@ -381,6 +412,19 @@ def main():
             headers={"Content-Type": "multipart/form-data; boundary=%s" % boundary},
             data=data)
         if not (200 <= st < 300):
+            # P-16: HTTP 0 is a connection-level failure (timeout/reset), seen
+            # four times on the runner->Gitee attach path with large shards.
+            # Name the failure mode and the escape hatches, not just the code.
+            if st == 0:
+                reason = body.decode("utf-8", "replace").strip()[:160]
+                finish_fail(
+                    "attach_files failed for %s with HTTP 0 (%s) - connection-level "
+                    "failure while uploading %d bytes: the runner->Gitee attach path "
+                    "timed out or was reset. Escape hatches: publish from a machine "
+                    "with a direct Gitee route, shrink the shard set "
+                    "(scripts/build_gitee_firmware_mirror.py), or raise "
+                    "GITEE_TIMEOUT_SECONDS" % (name, reason or "timeout/reset", size),
+                    name)
             finish_fail("attach_files failed for %s with HTTP %s" % (name, st), name)
         uploaded += 1
 
