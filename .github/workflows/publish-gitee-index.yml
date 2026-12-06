@@ -7,6 +7,10 @@ on:
         description: Candidate tag
         required: true
         default: platform-development-2026.11.24-candidate.1
+      candidate_version:
+        description: Candidate version directory under releases/candidates
+        required: false
+        default: "2026.11.24"
 
 jobs:
   publish-index:
@@ -16,6 +20,7 @@ jobs:
       GITEE_REPO: evoverse-rockchip-platform-release
       GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
       TAG: ${{ inputs.tag }}
+      CANDIDATE_DIR: releases/candidates/${{ inputs.candidate_version || '2026.11.24' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -25,17 +30,17 @@ jobs:
       - name: Verify signed index and local upload closure
         run: |
           python -m scripts.index_manifest \
-            releases/candidates/2026.11.24/platform-development-release.json \
+            "$CANDIDATE_DIR/platform-development-release.json" \
             "$TAG" index-manifest.json
           python scripts/publish_gitee_shards.py \
             --shards-manifest index-manifest.json \
-            --assets-dir releases/candidates/2026.11.24 \
+            --assets-dir "$CANDIDATE_DIR" \
             --tag "$TAG" --target-commitish master
       - name: Publish and redownload Gitee index
         run: |
           python scripts/publish_gitee_shards.py \
             --shards-manifest index-manifest.json \
-            --assets-dir releases/candidates/2026.11.24 \
+            --assets-dir "$CANDIDATE_DIR" \
             --tag "$TAG" --target-commitish master \
             --evidence gitee-index-evidence.json --yes
       - if: always()
