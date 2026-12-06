@@ -46,8 +46,14 @@ jobs:
       - name: Prepare Gitee shards and verify local closure
         run: |
           python -m scripts.shard_assets assets/platform-development-release.json assets shards "$TAG"
+          # P-10: the full asset set (~3.5 GB with the AI builder containers) exceeds
+          # the Gitee attachment quota (1 GB) and the runner->Gitee attach path has
+          # failed repeatedly on large shards. Mirror the firmware-minimal set only.
+          python -m scripts.build_gitee_firmware_mirror \
+            --shards-manifest shards/publish-manifest.json \
+            --out shards/gitee-firmware-manifest.json
           python scripts/publish_gitee_shards.py \
-            --shards-manifest shards/publish-manifest.json --assets-dir shards --tag "$TAG" \
+            --shards-manifest shards/gitee-firmware-manifest.json --assets-dir shards --tag "$TAG" \
             --target-commitish master
       - name: Add signed metadata to GitHub draft
         run: |
@@ -66,7 +72,7 @@ jobs:
       - name: Publish and redownload Gitee shards
         run: |
           python scripts/publish_gitee_shards.py \
-            --shards-manifest shards/publish-manifest.json --assets-dir shards --tag "$TAG" \
+            --shards-manifest shards/gitee-firmware-manifest.json --assets-dir shards --tag "$TAG" \
             --target-commitish master --evidence gitee-publish-evidence.json --yes
       - name: Publish GitHub candidate after both channels verify
         run: gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --prerelease=true
