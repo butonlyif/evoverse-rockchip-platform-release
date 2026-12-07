@@ -7,6 +7,10 @@ on:
         description: Existing draft release tag
         required: true
         default: platform-development-2026.11.24-candidate.1
+      gitee_repo:
+        description: Gitee mirror repo (per-board; ~1GB attachment quota per repo)
+        required: false
+        default: evoverse-rockchip-platform-release
 
 permissions:
   contents: write
@@ -22,7 +26,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GITEE_OWNER: but-only-if
-      GITEE_REPO: evoverse-rockchip-platform-release
+      GITEE_REPO: ${{ inputs.gitee_repo }}
       GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
       PLATFORM_RELEASE_SIGN_KEY: ${{ secrets.PLATFORM_RELEASE_SIGN_KEY }}
       TAG: ${{ inputs.tag }}
